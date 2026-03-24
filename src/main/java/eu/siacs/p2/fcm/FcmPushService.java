@@ -57,6 +57,13 @@ public class FcmPushService implements PushService {
                         .setToken(target.getToken())
                         .setAndroidConfig(
                                 AndroidConfig.builder().setCollapseKey(collapseKey).build())
+                        .setAndroidConfig(
+                                AndroidConfig.builder()
+                                        .setPriority(
+                                                highPriority
+                                                        ? AndroidConfig.Priority.HIGH
+                                                        : AndroidConfig.Priority.NORMAL)
+                                        .build())
                         .putData("account", account);
         if (channel != null) {
             message.putData("channel", channel);

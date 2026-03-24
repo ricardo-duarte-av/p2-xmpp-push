@@ -22,12 +22,18 @@ public class PushController {
 
     public static IQHandler commandHandler =
             (iq -> {
-                final Command command = iq.getExtension(Command.class);
-                if (command != null && command.getAction() == Command.Action.EXECUTE) {
-                    final String node = command.getNode();
-                    if (node != null && node.startsWith(COMMAND_NODE_REGISTER_PREFIX)) {
+                final var command = iq.getExtension(Command.class);
+                if (command == null) {
+                    return iq.createError(Condition.BAD_REQUEST);
+                }
+                final var action = command.getAction();
+                final String node = command.getNode();
+                if (node != null
+                        && Arrays.asList(Command.Action.COMPLETE, Command.Action.EXECUTE)
+                                .contains(action)) {
+                    if (node.startsWith(COMMAND_NODE_REGISTER_PREFIX)) {
                         return register(iq, command);
-                    } else if (node != null && node.startsWith(COMMAND_NODE_UNREGISTER_PREFIX)) {
+                    } else if (node.startsWith(COMMAND_NODE_UNREGISTER_PREFIX)) {
                         return unregister(iq, command);
                     }
                 }
