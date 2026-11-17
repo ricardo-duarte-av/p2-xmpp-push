@@ -83,16 +83,14 @@ public class TargetStore {
         }
     }
 
-    public Target find(Service service, String device, String channel) {
+    public Target find(Service service, String device) {
         try (Connection connection = database.open()) {
             return connection
                     .createQuery(
-                            "select service,device,domain,channel,token,node,secret from target"
-                                    + " where service=:service and device=:device and"
-                                    + " channel=:channel")
+                            "select service,device,domain,token,node,secret from target"
+                                    + " where service=:service and device=:device")
                     .addParameter("service", service)
                     .addParameter("device", device)
-                    .addParameter("channel", channel)
                     .executeAndFetchFirst(Target.class);
         }
     }
@@ -100,23 +98,8 @@ public class TargetStore {
     public boolean update(Target target) {
         try (Connection connection = database.open()) {
             return connection
-                            .createQuery(
-                                    "update target set token=:token where device=:device and"
-                                            + " channel=:channel")
+                            .createQuery("update target set token=:token where device=:device")
                             .bind(target)
-                            .executeUpdate()
-                            .getResult()
-                    == 1;
-        }
-    }
-
-    public boolean delete(String device, String channel) {
-        try (final Connection connection = database.open()) {
-            return connection
-                            .createQuery(
-                                    "delete from target where device=:device and channel=:channel")
-                            .addParameter("device", device)
-                            .addParameter("channel", channel)
                             .executeUpdate()
                             .getResult()
                     == 1;

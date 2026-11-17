@@ -1,95 +1,152 @@
 package eu.siacs.p2.controller;
 
+import com.google.common.base.Splitter;
+import com.google.common.collect.ImmutableList;
 import eu.siacs.p2.*;
 import eu.siacs.p2.persistance.TargetStore;
 import eu.siacs.p2.pojo.Service;
 import eu.siacs.p2.pojo.Target;
 import eu.siacs.p2.xmpp.extensions.push.Notification;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import rocks.xmpp.addr.Jid;
-import rocks.xmpp.core.stanza.IQHandler;
+import rocks.xmpp.core.session.XmppSession;
 import rocks.xmpp.core.stanza.model.IQ;
 import rocks.xmpp.core.stanza.model.errors.Condition;
 import rocks.xmpp.extensions.commands.model.Command;
 import rocks.xmpp.extensions.data.model.DataForm;
 import rocks.xmpp.extensions.pubsub.model.Item;
 import rocks.xmpp.extensions.pubsub.model.PubSub;
+import rocks.xmpp.util.Strings;
 
 public class PushController {
 
-    private static final String COMMAND_NODE_REGISTER_PREFIX = "register-push-";
-    private static final String COMMAND_NODE_UNREGISTER_PREFIX = "unregister-push-";
+    private static final Logger LOGGER = LoggerFactory.getLogger(PushController.class);
 
-    public static IQHandler commandHandler =
-            (iq -> {
-                final var command = iq.getExtension(Command.class);
-                if (command == null) {
-                    return iq.createError(Condition.BAD_REQUEST);
-                }
-                final var action = command.getAction();
-                final String node = command.getNode();
-                if (node != null
-                        && Arrays.asList(Command.Action.COMPLETE, Command.Action.EXECUTE)
-                                .contains(action)) {
-                    if (node.startsWith(COMMAND_NODE_REGISTER_PREFIX)) {
-                        return register(iq, command);
-                    } else if (node.startsWith(COMMAND_NODE_UNREGISTER_PREFIX)) {
-                        return unregister(iq, command);
-                    }
-                }
-                return iq.createError(Condition.BAD_REQUEST);
-            });
-    public static IQHandler pubsubHandler =
-            (iq -> {
-                final PubSub pubSub = iq.getExtension(PubSub.class);
-                if (pubSub != null && iq.getType() == IQ.Type.SET) {
-                    final PubSub.Publish publish = pubSub.getPublish();
-                    final String node = publish != null ? publish.getNode() : null;
-                    final Jid jid = iq.getFrom();
-                    final DataForm publishOptions = pubSub.getPublishOptions();
-                    final String secret =
-                            publishOptions != null ? publishOptions.findValue("secret") : null;
-                    final DataForm pushSummary = findPushSummary(publish);
-                    final boolean hasLastMessageBody =
-                            pushSummary != null
-                                    && !isNullOrEmpty(pushSummary.findValue("last-message-body"));
+    private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
-                    if (node != null && secret != null && jid.isBareJid()) {
-                        final Jid domain = Jid.ofDomain(jid.getDomain());
-                        final Target target = TargetStore.getInstance().find(domain, node);
-                        if (target != null) {
-                            if (secret.equals(target.getSecret())) {
-                                final PushService pushService;
-                                try {
-                                    pushService =
-                                            PushServiceManager.getPushServiceInstance(
-                                                    target.getService());
-                                } catch (final IllegalStateException e) {
-                                    e.printStackTrace();
-                                    return iq.createError(Condition.INTERNAL_SERVER_ERROR);
-                                }
-                                try {
-                                    if (pushService.push(target, hasLastMessageBody)) {
-                                        return iq.createResult();
-                                    } else {
-                                        return iq.createError(Condition.RECIPIENT_UNAVAILABLE);
-                                    }
-                                } catch (TargetDeviceNotFoundException e) {
-                                    return iq.createError(Condition.ITEM_NOT_FOUND);
-                                }
+    private final XmppSession xmppSession;
 
-                            } else {
-                                return iq.createError(Condition.FORBIDDEN);
-                            }
-                        } else {
-                            return iq.createError(Condition.ITEM_NOT_FOUND);
-                        }
-                    } else {
-                        return iq.createError(Condition.FORBIDDEN);
-                    }
-                }
-                return iq.createError(Condition.BAD_REQUEST);
-            });
+    public IQ commandHandler(final IQ iq) {
+        final var command = iq.getExtension(Command.class);
+        if (command == null) {
+            return iq.createError(Condition.BAD_REQUEST);
+        }
+        final var action = command.getAction();
+        final var node = command.getNode();
+        if (Strings.isNullOrEmpty(node) || action != Command.Action.COMPLETE) {
+            return iq.createError(Condition.BAD_REQUEST);
+        }
+        final var nodeParts = Splitter.on('-').splitToList(node);
+        if (nodeParts.size() != 3 || !nodeParts.get(1).equals("push")) {
+            return iq.createError(Condition.BAD_REQUEST);
+        }
+        final var operation = nodeParts.getFirst();
+        final Service service;
+        try {
+            service = Service.valueOf(nodeParts.getLast().toUpperCase(Locale.ROOT));
+        } catch (final IllegalArgumentException e) {
+            return iq.createError(Condition.BAD_REQUEST);
+        }
+        final var optionalData =
+                command.getPayloads().stream()
+                        .filter(p -> p instanceof DataForm)
+                        .map(p -> (DataForm) p)
+                        .findFirst();
+        if (optionalData.isEmpty()) {
+            return iq.createError(Condition.BAD_REQUEST);
+        }
+        final var data = optionalData.get();
+        return switch (operation) {
+            case "register" -> {
+                registerAsync(iq, service, data);
+                yield null;
+            }
+            case "unregister" -> {
+                unregisterAsync(iq, service, data);
+                yield null;
+            }
+            default -> iq.createError(Condition.BAD_REQUEST);
+        };
+    }
+
+    public IQ pubSubHandler(final IQ iq) {
+        final var pubSub = iq.getExtension(PubSub.class);
+        if (pubSub == null || iq.getType() != IQ.Type.SET) {
+            return iq.createError(Condition.BAD_REQUEST);
+        }
+        final var publish = pubSub.getPublish();
+        final var node = publish != null ? publish.getNode() : null;
+        final var jid = iq.getFrom();
+        final var publishOptions = pubSub.getPublishOptions();
+        if (publishOptions == null) {
+            return iq.createError(Condition.FORBIDDEN);
+        }
+        final var secret = publishOptions.findValue("secret");
+        final var pushSummary = findPushSummary(publish);
+        final boolean hasLastMessageBody =
+                pushSummary != null
+                        && !Strings.isNullOrEmpty(pushSummary.findValue("last-message-body"));
+        if (Strings.isNullOrEmpty(node) || Strings.isNullOrEmpty(secret) || jid.isFullJid()) {
+            return iq.createError(Condition.FORBIDDEN);
+        }
+        final var push = new Push(jid, node, secret, hasLastMessageBody);
+        executePushAsync(iq, push);
+        return null;
+    }
+
+    public PushController(final XmppSession xmppSession) {
+        this.xmppSession = xmppSession;
+    }
+
+    private Future<Void> executePushAsync(final IQ iq, final Push push) {
+        return virtualExecutor.submit(() -> {
+            final IQ response;
+            try {
+                response = executePush(iq, push);
+            } catch (final Throwable e) {
+                LOGGER.error("Could not execute push for {}", push.jid, e);
+                xmppSession.send(iq.createError(Condition.INTERNAL_SERVER_ERROR));
+                return null;
+            }
+            LOGGER.info("Pushed to {}", push.jid);
+            return xmppSession.send(response).get();
+        });
+    }
+
+    private IQ executePush(final IQ iq, final Push push) {
+        final var domain = Jid.ofDomain(push.jid.getDomain());
+        final var target = TargetStore.getInstance().find(domain, push.node);
+        if (target == null) {
+            LOGGER.info("item not found for {}", push.jid);
+            return iq.createError(Condition.ITEM_NOT_FOUND);
+        }
+        if (!Objects.equals(push.secret, target.getSecret())) {
+            LOGGER.info("secrets did not match for {}", push.jid);
+            return iq.createError(Condition.FORBIDDEN);
+        }
+        final PushService pushService;
+        try {
+            pushService = PushServiceManager.getPushServiceInstance(target.getService());
+        } catch (final IllegalStateException e) {
+            LOGGER.error("Could not get push service instance", e);
+            return iq.createError(Condition.INTERNAL_SERVER_ERROR);
+        }
+        try {
+            if (pushService.push(target, push.hasLastMessageBody)) {
+                return iq.createResult();
+            } else {
+                LOGGER.info("service unavailable for {}", push.jid);
+                return iq.createError(Condition.RECIPIENT_UNAVAILABLE);
+            }
+        } catch (final TargetDeviceNotFoundException e) {
+            return iq.createError(Condition.ITEM_NOT_FOUND);
+        }
+    }
 
     private static DataForm findPushSummary(final PubSub.Publish publish) {
         final Item item = publish == null ? null : publish.getItem();
@@ -101,147 +158,114 @@ public class PushController {
         }
     }
 
-    private static IQ register(final IQ iq, final Command command) {
-        final Optional<DataForm> optionalData =
-                command.getPayloads().stream()
-                        .filter(p -> p instanceof DataForm)
-                        .map(p -> (DataForm) p)
-                        .findFirst();
-        final Jid from = iq.getFrom().asBareJid();
-        if (optionalData.isPresent()) {
-            final DataForm data = optionalData.get();
-            final String deviceId = findDeviceId(data);
-            final String token = data.findValue("token");
-            final Jid muc = data.findValueAsJid("muc");
-
-            if (isNullOrEmpty(token) || isNullOrEmpty(deviceId)) {
-                return iq.createError(Condition.BAD_REQUEST);
-            }
-
-            if (muc != null && muc.isFullJid()) {
-                return iq.createError(Condition.BAD_REQUEST);
-            }
-
-            final String device = Utils.combineAndHash(from.toEscapedString(), deviceId);
-            final String channel;
-            if (muc == null) {
-                channel = "";
-            } else {
-                channel = Utils.combineAndHash(muc.toEscapedString(), deviceId);
-            }
-
-            final Service service;
+    private Future<Void> registerAsync(final IQ iq, final Service service, final DataForm data) {
+        return virtualExecutor.submit(() -> {
+            final IQ response;
             try {
-                service = findService(COMMAND_NODE_REGISTER_PREFIX, command.getNode());
-            } catch (IllegalArgumentException e) {
-                return iq.createError(Condition.ITEM_NOT_FOUND);
+                response = register(iq, service, data);
+            } catch (final Throwable e) {
+                LOGGER.error("Could not register for {}", service, e);
+                xmppSession.send(iq.createError(Condition.INTERNAL_SERVER_ERROR));
+                return null;
             }
-
-            Target target = TargetStore.getInstance().find(service, device, channel);
-
-            if (target != null) {
-                if (target.setToken(token)) {
-                    if (!TargetStore.getInstance().update(target)) {
-                        return iq.createError(Condition.INTERNAL_SERVER_ERROR);
-                    }
-                }
-            } else {
-                if (muc == null) {
-                    target = Target.create(service, from, deviceId, token);
-                } else {
-                    target = Target.createMuc(service, from, muc, deviceId, token);
-                }
-                TargetStore.getInstance().create(target);
-            }
-
-            final Command result =
-                    new Command(
-                            command.getNode(),
-                            String.valueOf(System.currentTimeMillis()),
-                            Command.Status.COMPLETED,
-                            null,
-                            null,
-                            Collections.singletonList(
-                                    createRegistryResponseDataForm(
-                                            target.getNode(), target.getSecret())));
-            return iq.createResult(result);
-        } else {
-            return iq.createError(Condition.BAD_REQUEST);
-        }
+            return xmppSession.send(response).get();
+        });
     }
 
-    private static String findDeviceId(DataForm data) {
-        final String deviceId = data.findValue("device-id");
-        if (isNullOrEmpty(deviceId)) {
+    private Future<Void> unregisterAsync(final IQ iq, final Service service, final DataForm data) {
+        return virtualExecutor.submit(() -> {
+            final IQ response;
+            try {
+                response = unregister(iq, service, data);
+            } catch (final Throwable e) {
+                LOGGER.error("Could not unregister for {}", service, e);
+                xmppSession.send(iq.createError(Condition.INTERNAL_SERVER_ERROR));
+                return null;
+            }
+            return xmppSession.send(response).get();
+        });
+    }
+
+    private IQ register(final IQ iq, final Service service, final DataForm data) {
+        final var from = iq.getFrom().asBareJid();
+        final var deviceId = findDeviceId(data);
+        final var token = data.findValue("token");
+        if (Strings.isNullOrEmpty(deviceId) || Strings.isNullOrEmpty(token)) {
+            return iq.createError(Condition.BAD_REQUEST);
+        }
+
+        final String device = Utils.combineAndHash(from.toEscapedString(), deviceId);
+
+        final Target target;
+        final var existing = TargetStore.getInstance().find(service, device);
+        if (existing != null) {
+            target = existing;
+            if (target.setToken(token)) {
+                if (!TargetStore.getInstance().update(target)) {
+                    return iq.createError(Condition.INTERNAL_SERVER_ERROR);
+                }
+            }
+        } else {
+            target = Target.create(service, from, deviceId, token);
+            TargetStore.getInstance().create(target);
+        }
+
+        final var result =
+                new Command(
+                        String.format(
+                                "register-push-%s", service.toString().toLowerCase(Locale.ROOT)),
+                        String.valueOf(System.currentTimeMillis()),
+                        Command.Status.COMPLETED,
+                        null,
+                        null,
+                        Collections.singletonList(
+                                createRegistryResponseDataForm(
+                                        target.getNode(), target.getSecret())));
+        return iq.createResult(result);
+    }
+
+    private static String findDeviceId(final DataForm data) {
+        final var deviceId = data.findValue("device-id");
+        if (Strings.isNullOrEmpty(deviceId)) {
             return data.findValue("android-id");
         }
         return deviceId;
     }
 
-    private static boolean isNullOrEmpty(String value) {
-        return value == null || value.trim().isEmpty();
-    }
-
-    private static Service findService(final String prefix, final String node) {
-        if (isNullOrEmpty(node)) {
-            throw new IllegalArgumentException("Command node can not be null or empty");
-        }
-        if (prefix.length() >= node.length()) {
-            throw new IllegalArgumentException("Command node too short");
-        }
-        final String service = node.substring(prefix.length()).toUpperCase(Locale.US);
-        try {
-            return Service.valueOf(service);
-        } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException(service + " is not a known push service");
-        }
-    }
-
-    private static DataForm createRegistryResponseDataForm(String node, String secret) {
-        final List<DataForm.Field> fields = new ArrayList<>();
-        fields.add(DataForm.Field.builder().var("jid").value(P2.getConfiguration().jid()).build());
-        fields.add(DataForm.Field.builder().var("node").value(node).build());
-        fields.add(DataForm.Field.builder().var("secret").value(secret).build());
+    private static DataForm createRegistryResponseDataForm(final String node, final String secret) {
+        final List<DataForm.Field> fields =
+                new ImmutableList.Builder<DataForm.Field>()
+                        .add(
+                                DataForm.Field.builder()
+                                        .var("jid")
+                                        .value(P2.getConfiguration().jid())
+                                        .build())
+                        .add(DataForm.Field.builder().var("node").value(node).build())
+                        .add(DataForm.Field.builder().var("secret").value(secret).build())
+                        .build();
         return new DataForm(DataForm.Type.FORM, fields);
     }
 
-    private static IQ unregister(final IQ iq, final Command command) {
-        final Optional<DataForm> optionalData =
-                command.getPayloads().stream()
-                        .filter(p -> p instanceof DataForm)
-                        .map(p -> (DataForm) p)
-                        .findFirst();
-        final Jid from = iq.getFrom().asBareJid();
-        if (optionalData.isPresent()) {
-            final Service service;
-            try {
-                service = findService(COMMAND_NODE_UNREGISTER_PREFIX, command.getNode());
-            } catch (final IllegalArgumentException e) {
-                return iq.createError(Condition.ITEM_NOT_FOUND);
-            }
-
-            final DataForm data = optionalData.get();
-            final String deviceId = findDeviceId(data);
-            final Jid muc = data.findValueAsJid("muc");
-            if (isNullOrEmpty(deviceId)) {
-                return iq.createError(Condition.BAD_REQUEST);
-            }
-            final String device = Utils.combineAndHash(from.toEscapedString(), deviceId);
-            final boolean success;
-            if (muc != null) {
-                final String channel = Utils.combineAndHash(muc.toEscapedString(), deviceId);
-                success = TargetStore.getInstance().delete(device, channel);
-            } else {
-                success = TargetStore.getInstance().delete(service, device);
-            }
-            if (success) {
-                final Command result = new Command(command.getNode(), Command.Action.COMPLETE);
-                return iq.createResult(result);
-            } else {
-                return iq.createError(Condition.ITEM_NOT_FOUND);
-            }
-        } else {
+    private IQ unregister(final IQ iq, final Service service, final DataForm data) {
+        final var from = iq.getFrom().asBareJid();
+        final var deviceId = findDeviceId(data);
+        if (Strings.isNullOrEmpty(deviceId)) {
             return iq.createError(Condition.BAD_REQUEST);
         }
+        final var device = Utils.combineAndHash(from.toEscapedString(), deviceId);
+        final var success = TargetStore.getInstance().delete(service, device);
+        if (success) {
+            final var result =
+                    new Command(
+                            String.format(
+                                    "unregister-push-%s",
+                                    service.toString().toLowerCase(Locale.ROOT)),
+                            Command.Action.COMPLETE);
+            return iq.createResult(result);
+        } else {
+            return iq.createError(Condition.ITEM_NOT_FOUND);
+        }
     }
+
+    public record Push(Jid jid, String node, String secret, boolean hasLastMessageBody) {}
 }

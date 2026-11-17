@@ -36,18 +36,9 @@ public class FcmPushService implements PushService {
     @Override
     public boolean push(Target target, boolean highPriority) throws TargetDeviceNotFoundException {
         final String account = target.getDevice();
-
-        final String channel =
-                target.getChannel() == null || target.getChannel().isEmpty()
-                        ? null
-                        : target.getChannel();
         final String collapseKey;
         if (configuration.collapse()) {
-            if (channel == null) {
-                collapseKey = account.substring(0, 6);
-            } else {
-                collapseKey = channel.substring(0, 6);
-            }
+            collapseKey = account.substring(0, 6);
         } else {
             collapseKey = null;
         }
@@ -65,9 +56,6 @@ public class FcmPushService implements PushService {
                                                         : AndroidConfig.Priority.NORMAL)
                                         .build())
                         .putData("account", account);
-        if (channel != null) {
-            message.putData("channel", channel);
-        }
         return push(message.build());
     }
 

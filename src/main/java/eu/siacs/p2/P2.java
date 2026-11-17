@@ -58,7 +58,7 @@ public class P2 {
             builder.debugger(ConsoleDebugger.class);
         }
 
-        final ExternalComponent externalComponent =
+        final var externalComponent =
                 ExternalComponent.create(
                         configuration.jid(),
                         configuration.sharedSecret(),
@@ -66,8 +66,10 @@ public class P2 {
                         configuration.host(),
                         configuration.port());
 
-        externalComponent.addIQHandler(Command.class, PushController.commandHandler);
-        externalComponent.addIQHandler(PubSub.class, PushController.pubsubHandler);
+        final var pushController = new PushController(externalComponent);
+
+        externalComponent.addIQHandler(Command.class, pushController::commandHandler, false);
+        externalComponent.addIQHandler(PubSub.class, pushController::pubSubHandler, false);
 
         externalComponent.getManager(ServiceDiscoveryManager.class).setEnabled(false);
         externalComponent.disableFeature(Muc.NAMESPACE);
@@ -82,7 +84,7 @@ public class P2 {
                 while (component.isConnected()) {
                     Utils.sleep(500);
                 }
-            } catch (XmppException e) {
+            } catch (final XmppException e) {
                 System.err.println(e.getMessage());
             }
             Utils.sleep(RETRY_INTERVAL);
