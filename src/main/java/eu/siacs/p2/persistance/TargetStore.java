@@ -60,8 +60,8 @@ public class TargetStore {
         return INSTANCE;
     }
 
-    public void create(Target target) {
-        try (Connection connection = database.open()) {
+    public void create(final Target target) {
+        try (final var connection = database.open()) {
             connection
                     .createQuery(
                             "INSERT INTO target (service,device,domain,token,node,secret)"
@@ -71,8 +71,8 @@ public class TargetStore {
         }
     }
 
-    public Target find(Jid domain, String node) {
-        try (Connection connection = database.open()) {
+    public Target find(final Jid domain, final String node) {
+        try (final var connection = database.open()) {
             return connection
                     .createQuery(
                             "select service,device,domain,token,node,secret from target where"
@@ -83,8 +83,8 @@ public class TargetStore {
         }
     }
 
-    public Target find(Service service, String device) {
-        try (Connection connection = database.open()) {
+    public Target find(final Service service, final String device) {
+        try (final var connection = database.open()) {
             return connection
                     .createQuery(
                             "select service,device,domain,token,node,secret from target"
@@ -95,8 +95,8 @@ public class TargetStore {
         }
     }
 
-    public boolean update(Target target) {
-        try (Connection connection = database.open()) {
+    public boolean update(final Target target) {
+        try (final var connection = database.open()) {
             return connection
                             .createQuery("update target set token=:token where device=:device")
                             .bind(target)
@@ -107,10 +107,11 @@ public class TargetStore {
     }
 
     public boolean delete(final Service service, final String device) {
-        try (final Connection connection = database.open()) {
+        try (final var connection = database.open()) {
             return connection
                             .createQuery(
-                                    "delete from target where device=:device and service=:service")
+                                    "delete from target where device=:device and service=:service"
+                                            + " LIMIT 1")
                             .addParameter("device", device)
                             .addParameter("service", service)
                             .executeUpdate()

@@ -113,7 +113,6 @@ public class PushController {
                 xmppSession.send(iq.createError(Condition.INTERNAL_SERVER_ERROR));
                 return null;
             }
-            LOGGER.info("Pushed to {}", push.jid);
             return xmppSession.send(response).get();
         });
     }
@@ -188,7 +187,7 @@ public class PushController {
 
     private IQ register(final IQ iq, final Service service, final DataForm data) {
         final var from = iq.getFrom().asBareJid();
-        final var deviceId = findDeviceId(data);
+        final var deviceId = data.findValue(service == Service.FCM ? "android-id" : "device-id");
         final var token = data.findValue("token");
         if (Strings.isNullOrEmpty(deviceId) || Strings.isNullOrEmpty(token)) {
             return iq.createError(Condition.BAD_REQUEST);
@@ -224,14 +223,6 @@ public class PushController {
         return iq.createResult(result);
     }
 
-    private static String findDeviceId(final DataForm data) {
-        final var deviceId = data.findValue("device-id");
-        if (Strings.isNullOrEmpty(deviceId)) {
-            return data.findValue("android-id");
-        }
-        return deviceId;
-    }
-
     private static DataForm createRegistryResponseDataForm(final String node, final String secret) {
         final List<DataForm.Field> fields =
                 new ImmutableList.Builder<DataForm.Field>()
@@ -248,7 +239,7 @@ public class PushController {
 
     private IQ unregister(final IQ iq, final Service service, final DataForm data) {
         final var from = iq.getFrom().asBareJid();
-        final var deviceId = findDeviceId(data);
+        final var deviceId = data.findValue(service == Service.FCM ? "android-id" : "device-id");
         if (Strings.isNullOrEmpty(deviceId)) {
             return iq.createError(Condition.BAD_REQUEST);
         }
@@ -260,7 +251,11 @@ public class PushController {
                             String.format(
                                     "unregister-push-%s",
                                     service.toString().toLowerCase(Locale.ROOT)),
-                            Command.Action.COMPLETE);
+                            String.valueOf(System.currentTimeMillis()),
+                            Command.Status.COMPLETED,
+                            null,
+                            null,
+                            null);
             return iq.createResult(result);
         } else {
             return iq.createError(Condition.ITEM_NOT_FOUND);
