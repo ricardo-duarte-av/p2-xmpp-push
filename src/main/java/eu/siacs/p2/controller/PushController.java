@@ -38,7 +38,8 @@ public class PushController {
         }
         final var action = command.getAction();
         final var node = command.getNode();
-        if (Strings.isNullOrEmpty(node) || action != Command.Action.COMPLETE) {
+        if (Strings.isNullOrEmpty(node)
+                || (action != Command.Action.COMPLETE && action != Command.Action.EXECUTE)) {
             return iq.createError(Condition.BAD_REQUEST);
         }
         final var nodeParts = Splitter.on('-').splitToList(node);
