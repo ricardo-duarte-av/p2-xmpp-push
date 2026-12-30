@@ -7,8 +7,12 @@ import eu.siacs.p2.fcm.GsonAdaptersFcmConfiguration;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.FileReader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class FileConfiguration {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(FileConfiguration.class);
 
     private FileConfiguration() {
         throw new IllegalStateException("Do not instantiate me");
@@ -23,10 +27,10 @@ public class FileConfiguration {
                         .registerTypeAdapterFactory(new GsonAdaptersFcmConfiguration())
                         .create();
         try {
-            System.out.println("Reading configuration from " + file.getAbsolutePath());
+            LOGGER.info("Reading configuration from {}", file.getAbsolutePath());
             return gson.fromJson(new FileReader(file), Configuration.class);
         } catch (final FileNotFoundException e) {
-            throw new RuntimeException("Configuration file not found");
+            throw new RuntimeException("Configuration file not found: " + file.getAbsolutePath());
         } catch (final JsonSyntaxException e) {
             throw new RuntimeException("Invalid syntax in config file", e);
         }

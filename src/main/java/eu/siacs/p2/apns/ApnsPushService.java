@@ -68,7 +68,7 @@ public class ApnsPushService implements PushService {
 
     @Override
     public boolean push(final Target target, final boolean highPriority) {
-        LOGGER.info("attempt push to APNS (" + target.getToken() + ")");
+        LOGGER.debug("attempt push to APNS ({})", target.getToken());
         final String bundleId = configuration.bundleId();
         if (Strings.isNullOrEmpty(bundleId)) {
             LOGGER.error("bundle id not configured");
@@ -84,7 +84,7 @@ public class ApnsPushService implements PushService {
                             .sendAlert(target.getToken(), bundleId, notification)
                             .execute();
             if (response.isSuccessful()) {
-                LOGGER.info("push to APNS was successful");
+                LOGGER.debug("push to APNS was successful");
                 return true;
             } else {
                 final ResponseBody errorBody = response.errorBody();

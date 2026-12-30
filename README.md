@@ -112,6 +112,28 @@ docker compose pull && docker compose up -d
 
 To apply configuration changes, run `docker compose restart p2`.
 
+### Logs
+
+`docker compose logs -f p2` shows startup, the connection to the XMPP server, and every registration, unregistration and push, with the reason when one is rejected. A healthy start looks like this:
+
+```
+[INFO] FileConfiguration - Reading configuration from /etc/p2/config.json
+[INFO] P2 - Starting p2 as component p2.yourserver.tld, XMPP server host.docker.internal:5347
+[INFO] P2 - Push services enabled: [FCM]
+[INFO] TargetStore - Using database jdbc:sqlite:/var/lib/p2/p2.db
+[INFO] P2 - Connected to XMPP server host.docker.internal:5347 as component p2.yourserver.tld
+```
+
+Common connection errors:
+
+| Message | Cause |
+|---------|-------|
+| `UnknownHostException` | `host` does not resolve from inside the container. |
+| `ConnectException Connection refused` | Nothing listens on `host:port`, or the XMPP server listens only on `127.0.0.1`. |
+| `not-authorized`, or `server closed the connection right after the handshake` | `jid` or `sharedSecret` does not match the XMPP server's component configuration. |
+
+Log lines name the sending server's domain and the push node, never user JIDs or push tokens. To get more detail, set `P2_LOG_LEVEL=debug` in the service's `environment:`. `"debug": true` in `config.json` additionally dumps all XMPP traffic, including secrets, so use it only for troubleshooting.
+
 ### 6. Point your client at it
 
 Your client app must be built with your own push credentials and with `p2.yourserver.tld` as its app server. For Conversations, see [docs/install.md](docs/install.md#building-conversations).
@@ -136,7 +158,7 @@ MariaDB is still supported (version 10.1.4 or later). Set `dbUrl` to, for exampl
 If no `-c` argument is given, p2 reads its configuration from environment variables instead. To use them, override the entrypoint on the `p2` service, which drops the default `-c` argument, and add an `environment:` section:
 
 ```yaml
-    entrypoint: ["java", "--enable-native-access=ALL-UNNAMED", "-jar", "/opt/p2/p2.jar"]
+    entrypoint: ["java", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow", "-jar", "/opt/p2/p2.jar"]
 ```
 
 Required variables:

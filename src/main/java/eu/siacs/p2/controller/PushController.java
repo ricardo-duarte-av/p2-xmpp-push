@@ -34,24 +34,24 @@ public class PushController {
     public IQ commandHandler(final IQ iq) {
         final var command = iq.getExtension(Command.class);
         if (command == null) {
-            return iq.createError(Condition.BAD_REQUEST);
+            return rejectCommand(iq, "no command payload");
         }
         final var action = command.getAction();
         final var node = command.getNode();
         if (Strings.isNullOrEmpty(node)
                 || (action != Command.Action.COMPLETE && action != Command.Action.EXECUTE)) {
-            return iq.createError(Condition.BAD_REQUEST);
+            return rejectCommand(iq, String.format("unsupported action %s on %s", action, node));
         }
         final var nodeParts = Splitter.on('-').splitToList(node);
         if (nodeParts.size() != 3 || !nodeParts.get(1).equals("push")) {
-            return iq.createError(Condition.BAD_REQUEST);
+            return rejectCommand(iq, "unknown command node " + node);
         }
         final var operation = nodeParts.getFirst();
         final Service service;
         try {
             service = Service.valueOf(nodeParts.getLast().toUpperCase(Locale.ROOT));
         } catch (final IllegalArgumentException e) {
-            return iq.createError(Condition.BAD_REQUEST);
+            return rejectCommand(iq, "unknown push service " + nodeParts.getLast());
         }
         final var optionalData =
                 command.getPayloads().stream()
@@ -59,7 +59,7 @@ public class PushController {
                         .map(p -> (DataForm) p)
                         .findFirst();
         if (optionalData.isEmpty()) {
-            return iq.createError(Condition.BAD_REQUEST);
+            return rejectCommand(iq, "no data form in " + node);
         }
         final var data = optionalData.get();
         return switch (operation) {
@@ -71,13 +71,23 @@ public class PushController {
                 unregisterAsync(iq, service, data);
                 yield null;
             }
-            default -> iq.createError(Condition.BAD_REQUEST);
+            default -> rejectCommand(iq, "unknown operation " + operation);
         };
+    }
+
+    private static IQ rejectCommand(final IQ iq, final String reason) {
+        LOGGER.info("Rejected command from {}: {}", domainOf(iq.getFrom()), reason);
+        return iq.createError(Condition.BAD_REQUEST);
+    }
+
+    private static String domainOf(final Jid jid) {
+        return jid == null ? "unknown sender" : jid.getDomain();
     }
 
     public IQ pubSubHandler(final IQ iq) {
         final var pubSub = iq.getExtension(PubSub.class);
         if (pubSub == null || iq.getType() != IQ.Type.SET) {
+            LOGGER.info("Rejected pubsub request from {}: not a publish", domainOf(iq.getFrom()));
             return iq.createError(Condition.BAD_REQUEST);
         }
         final var publish = pubSub.getPublish();
@@ -85,6 +95,7 @@ public class PushController {
         final var jid = iq.getFrom();
         final var publishOptions = pubSub.getPublishOptions();
         if (publishOptions == null) {
+            LOGGER.info("Rejected push from {}: no publish-options", domainOf(jid));
             return iq.createError(Condition.FORBIDDEN);
         }
         final var secret = publishOptions.findValue("secret");
@@ -93,6 +104,9 @@ public class PushController {
                 pushSummary != null
                         && !Strings.isNullOrEmpty(pushSummary.findValue("last-message-body"));
         if (Strings.isNullOrEmpty(node) || Strings.isNullOrEmpty(secret) || jid.isFullJid()) {
+            LOGGER.info(
+                    "Rejected push from {}: missing node or secret, or sent from a full JID",
+                    domainOf(jid));
             return iq.createError(Condition.FORBIDDEN);
         }
         final var push = new Push(jid, node, secret, hasLastMessageBody);
@@ -122,28 +136,44 @@ public class PushController {
         final var domain = Jid.ofDomain(push.jid.getDomain());
         final var target = TargetStore.getInstance().find(domain, push.node);
         if (target == null) {
-            LOGGER.info("item not found for {}", push.jid);
+            LOGGER.info("Push from {} for unknown node {}", push.jid, push.node);
             return iq.createError(Condition.ITEM_NOT_FOUND);
         }
         if (!Objects.equals(push.secret, target.getSecret())) {
-            LOGGER.info("secrets did not match for {}", push.jid);
+            LOGGER.info("Push from {} for node {} rejected: wrong secret", push.jid, push.node);
             return iq.createError(Condition.FORBIDDEN);
         }
         final PushService pushService;
         try {
             pushService = PushServiceManager.getPushServiceInstance(target.getService());
         } catch (final IllegalStateException e) {
-            LOGGER.error("Could not get push service instance", e);
+            LOGGER.error(
+                    "Push from {} for node {} failed: {}", push.jid, push.node, e.getMessage());
             return iq.createError(Condition.INTERNAL_SERVER_ERROR);
         }
         try {
             if (pushService.push(target, push.hasLastMessageBody)) {
+                LOGGER.info(
+                        "Push from {} for node {} sent via {}{}",
+                        push.jid,
+                        push.node,
+                        target.getService(),
+                        push.hasLastMessageBody ? " (high priority)" : "");
                 return iq.createResult();
             } else {
-                LOGGER.info("service unavailable for {}", push.jid);
+                LOGGER.warn(
+                        "Push from {} for node {} failed: {} did not accept it",
+                        push.jid,
+                        push.node,
+                        target.getService());
                 return iq.createError(Condition.RECIPIENT_UNAVAILABLE);
             }
         } catch (final TargetDeviceNotFoundException e) {
+            LOGGER.info(
+                    "Push from {} for node {} failed: {} says the device is no longer registered",
+                    push.jid,
+                    push.node,
+                    target.getService());
             return iq.createError(Condition.ITEM_NOT_FOUND);
         }
     }
@@ -164,7 +194,8 @@ public class PushController {
             try {
                 response = register(iq, service, data);
             } catch (final Throwable e) {
-                LOGGER.error("Could not register for {}", service, e);
+                LOGGER.error(
+                        "Could not register {} device on {}", service, domainOf(iq.getFrom()), e);
                 xmppSession.send(iq.createError(Condition.INTERNAL_SERVER_ERROR));
                 return null;
             }
@@ -178,7 +209,8 @@ public class PushController {
             try {
                 response = unregister(iq, service, data);
             } catch (final Throwable e) {
-                LOGGER.error("Could not unregister for {}", service, e);
+                LOGGER.error(
+                        "Could not unregister {} device on {}", service, domainOf(iq.getFrom()), e);
                 xmppSession.send(iq.createError(Condition.INTERNAL_SERVER_ERROR));
                 return null;
             }
@@ -191,7 +223,7 @@ public class PushController {
         final var deviceId = data.findValue(service == Service.FCM ? "android-id" : "device-id");
         final var token = data.findValue("token");
         if (Strings.isNullOrEmpty(deviceId) || Strings.isNullOrEmpty(token)) {
-            return iq.createError(Condition.BAD_REQUEST);
+            return rejectCommand(iq, "register-push-" + service + " without device id or token");
         }
 
         final String device = Utils.combineAndHash(from.toEscapedString(), deviceId);
@@ -202,12 +234,32 @@ public class PushController {
             target = existing;
             if (target.setToken(token)) {
                 if (!TargetStore.getInstance().update(target)) {
+                    LOGGER.error(
+                            "Could not update {} token for a device on {}",
+                            service,
+                            from.getDomain());
                     return iq.createError(Condition.INTERNAL_SERVER_ERROR);
                 }
+                LOGGER.info(
+                        "Updated {} token for a device on {} (node {})",
+                        service,
+                        from.getDomain(),
+                        target.getNode());
+            } else {
+                LOGGER.info(
+                        "Re-registered {} device on {} (node {}, token unchanged)",
+                        service,
+                        from.getDomain(),
+                        target.getNode());
             }
         } else {
             target = Target.create(service, from, deviceId, token);
             TargetStore.getInstance().create(target);
+            LOGGER.info(
+                    "Registered new {} device on {} (node {})",
+                    service,
+                    from.getDomain(),
+                    target.getNode());
         }
 
         final var result =
@@ -242,11 +294,12 @@ public class PushController {
         final var from = iq.getFrom().asBareJid();
         final var deviceId = data.findValue(service == Service.FCM ? "android-id" : "device-id");
         if (Strings.isNullOrEmpty(deviceId)) {
-            return iq.createError(Condition.BAD_REQUEST);
+            return rejectCommand(iq, "unregister-push-" + service + " without device id");
         }
         final var device = Utils.combineAndHash(from.toEscapedString(), deviceId);
         final var success = TargetStore.getInstance().delete(service, device);
         if (success) {
+            LOGGER.info("Unregistered {} device on {}", service, from.getDomain());
             final var result =
                     new Command(
                             String.format(
@@ -259,6 +312,10 @@ public class PushController {
                             null);
             return iq.createResult(result);
         } else {
+            LOGGER.info(
+                    "Unregister for {} device on {}: device was not registered",
+                    service,
+                    from.getDomain());
             return iq.createError(Condition.ITEM_NOT_FOUND);
         }
     }

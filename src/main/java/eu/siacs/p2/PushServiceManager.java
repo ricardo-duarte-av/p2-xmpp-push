@@ -41,11 +41,18 @@ public class PushServiceManager {
         SERVICE_TO_CLASS = serviceToClassBuilder.build();
     }
 
+    /** The configured push services. Calling this initializes them. */
+    public static java.util.Set<Service> configuredServices() {
+        return SERVICE_TO_CLASS.keySet();
+    }
+
     public static PushService getPushServiceInstance(Service service) {
         final Class<? extends PushService> clazz = SERVICE_TO_CLASS.get(service);
         if (clazz == null) {
             throw new IllegalStateException(
-                    String.format("No corresponding class found for service=%s", service));
+                    String.format(
+                            "%s is not configured (no \"%s\" section in the configuration)",
+                            service, service.toString().toLowerCase(java.util.Locale.ROOT)));
         }
         final PushService pushService = SERVICES.getInstance(clazz);
         if (pushService == null) {

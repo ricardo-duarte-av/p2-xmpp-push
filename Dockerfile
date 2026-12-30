@@ -13,5 +13,6 @@ COPY --from=build /p2.jar /opt/p2/p2.jar
 COPY --from=build --chown=1000:1000 /p2-data /var/lib/p2
 USER 1000:1000
 VOLUME /var/lib/p2
-ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "-jar", "/opt/p2/p2.jar"]
+# The flags silence JVM warnings from Conscrypt (native access) and sql2o (sun.misc.Unsafe).
+ENTRYPOINT ["java", "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow", "-jar", "/opt/p2/p2.jar"]
 CMD ["-c", "/etc/p2/config.json"]

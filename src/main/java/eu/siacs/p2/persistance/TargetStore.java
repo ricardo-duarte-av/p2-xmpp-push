@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.sql2o.Connection;
 import org.sql2o.Sql2o;
 import org.sql2o.converters.Converter;
@@ -18,6 +20,8 @@ import org.sql2o.quirks.Quirks;
 import rocks.xmpp.addr.Jid;
 
 public class TargetStore {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(TargetStore.class);
 
     private static final Map<Class, Converter> CONVERTERS;
     private static final String CREATE_TARGET_TABLE =
@@ -67,6 +71,8 @@ public class TargetStore {
             connection.createQuery(CREATE_TARGET_TABLE).executeUpdate();
             connection.createQuery(CREATE_NODE_DOMAIN_INDEX).executeUpdate();
         }
+        // Leave out URL parameters, which may contain credentials.
+        LOGGER.info("Using database {}", configuration.dbUrl().split("\\?", 2)[0]);
     }
 
     public static synchronized TargetStore getInstance() {
