@@ -4,9 +4,7 @@
     "jid": "p2.yourserver.tld",
     "sharedSecret": "verysecure",
     "debug": false,
-    "dbUrl": "jdbc:mariadb://localhost:3306/p2?characterEncoding=utf8",
-    "dbUsername": "p2",
-    "dbPassword": "secret",
+    "dbUrl": "jdbc:sqlite:/var/lib/p2/p2.db",
     "fcm": {
         "serviceAccountFile": "/etc/p2/service-account-file.json"
     },

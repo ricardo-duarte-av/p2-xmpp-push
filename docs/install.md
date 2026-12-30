@@ -25,13 +25,15 @@ There is currently no way to reload the configuration file at runtime but you ca
 
 ### Database
 
-Since version 0.3 the Conversations Push Proxy requires a database (drivers for MariaDB are included by default but you can easily change `pom.xml` to include other drivers as well.)
+By default p2 stores its data in an SQLite file at `/var/lib/p2/p2.db` (`dbUrl` is `jdbc:sqlite:/var/lib/p2/p2.db`). The table is created on first use, so no setup is needed beyond the `/var/lib/p2` directory created above.
 
-The necessary tables will be created automatically on first use so you just have to create a database and a user. You can do this by starting `mysql` and typing:
+MariaDB (10.1.4 or later) is also supported. Create a database and a user by starting `mysql` and typing:
 ```sql
+create database p2;
 create user 'p2'@'localhost' identified by 'secret';
 grant all privileges on p2.* to 'p2'@'localhost';
 ```
+Then set `dbUrl` to `jdbc:mariadb://localhost:3306/p2?characterEncoding=utf8`, and set `dbUsername` and `dbPassword` in the configuration file.
 
 ## Configuration of FCM, XMPP Server, and Conversations
 

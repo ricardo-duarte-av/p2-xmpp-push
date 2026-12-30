@@ -4,33 +4,16 @@ services:
     # To build locally instead of pulling the published image:
     # build: .
     restart: unless-stopped
-    depends_on:
-      db:
-        condition: service_healthy
     volumes:
       # Holds config.json plus the files it references
       # (FCM service account JSON, APNS certificate/key).
       - ./config:/etc/p2:ro
+      # SQLite database (jdbc:sqlite:/var/lib/p2/p2.db).
+      - p2-data:/var/lib/p2
     extra_hosts:
       # Lets p2 reach an XMPP server running on the Docker host
       # by using "host.docker.internal" as "host" in config.json.
       - "host.docker.internal:host-gateway"
 
-  db:
-    image: mariadb:11
-    restart: unless-stopped
-    environment:
-      MARIADB_DATABASE: p2
-      MARIADB_USER: p2
-      MARIADB_PASSWORD: ${P2_DB_PASSWORD:?set P2_DB_PASSWORD in .env}
-      MARIADB_RANDOM_ROOT_PASSWORD: "yes"
-    volumes:
-      - db-data:/var/lib/mysql
-    healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
 volumes:
-  db-data:
+  p2-data:

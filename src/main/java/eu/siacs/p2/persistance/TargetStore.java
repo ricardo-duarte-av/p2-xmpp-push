@@ -7,6 +7,9 @@ import eu.siacs.p2.persistance.converter.JidConverter;
 import eu.siacs.p2.pojo.Service;
 import eu.siacs.p2.pojo.Target;
 import java.util.Map;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import org.sql2o.Connection;
 import org.sql2o.Sql2o;
 import org.sql2o.converters.Converter;
@@ -20,8 +23,9 @@ public class TargetStore {
     private static final String CREATE_TARGET_TABLE =
             "create table if not exists target(service char(4), device CHAR(40) NOT NULL, channel"
                     + " CHAR(40) NOT NULL DEFAULT '', domain varchar(253), token varchar(255), node"
-                    + " char(12), secret char(24), primary key(device, channel), index nodeDomain"
-                    + " (node,domain));";
+                    + " char(12), secret char(24), primary key(device, channel))";
+    private static final String CREATE_NODE_DOMAIN_INDEX =
+            "create index if not exists nodeDomain on target(node,domain)";
     private static TargetStore INSTANCE = null;
 
     static {
@@ -39,17 +43,29 @@ public class TargetStore {
 
     private final Sql2o database;
 
+    // SQLite allows only one writer at a time; serialize writes instead of failing with
+    // SQLITE_BUSY when pushes are handled concurrently. Other databases need no lock.
+    private final Lock writeLock;
+
     private TargetStore() {
         final Configuration configuration = P2.getConfiguration();
         final Quirks quirks = new NoQuirks(CONVERTERS);
         database =
                 new Sql2o(
                         configuration.dbUrl(),
-                        configuration.dbUsername(),
-                        configuration.dbPassword(),
+                        configuration.dbUsername().orElse(null),
+                        configuration.dbPassword().orElse(null),
                         quirks);
+        final boolean sqlite = configuration.dbUrl().startsWith("jdbc:sqlite:");
+        this.writeLock = sqlite ? new ReentrantLock() : null;
         try (final Connection connection = database.open()) {
+            if (sqlite) {
+                // WAL lets reads proceed while a write is in progress. The setting is
+                // stored in the database file.
+                connection.createQuery("PRAGMA journal_mode=WAL").executeScalar();
+            }
             connection.createQuery(CREATE_TARGET_TABLE).executeUpdate();
+            connection.createQuery(CREATE_NODE_DOMAIN_INDEX).executeUpdate();
         }
     }
 
@@ -60,15 +76,31 @@ public class TargetStore {
         return INSTANCE;
     }
 
-    public void create(final Target target) {
-        try (final var connection = database.open()) {
-            connection
-                    .createQuery(
-                            "INSERT INTO target (service,device,domain,token,node,secret)"
-                                    + " VALUES(:service,:device,:domain,:token,:node,:secret)")
-                    .bind(target)
-                    .executeUpdate();
+    private <T> T write(final Supplier<T> operation) {
+        if (writeLock == null) {
+            return operation.get();
         }
+        writeLock.lock();
+        try {
+            return operation.get();
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    public void create(final Target target) {
+        write(() -> {
+            try (final var connection = database.open()) {
+                connection
+                        .createQuery(
+                                "INSERT INTO target"
+                                        + " (service,device,domain,token,node,secret)"
+                                        + " VALUES(:service,:device,:domain,:token,:node,:secret)")
+                        .bind(target)
+                        .executeUpdate();
+            }
+            return null;
+        });
     }
 
     public Target find(final Jid domain, final String node) {
@@ -96,27 +128,31 @@ public class TargetStore {
     }
 
     public boolean update(final Target target) {
-        try (final var connection = database.open()) {
-            return connection
-                            .createQuery("update target set token=:token where device=:device")
-                            .bind(target)
-                            .executeUpdate()
-                            .getResult()
-                    == 1;
-        }
+        return write(() -> {
+            try (final var connection = database.open()) {
+                return connection
+                                .createQuery("update target set token=:token where device=:device")
+                                .bind(target)
+                                .executeUpdate()
+                                .getResult()
+                        == 1;
+            }
+        });
     }
 
     public boolean delete(final Service service, final String device) {
-        try (final var connection = database.open()) {
-            return connection
-                            .createQuery(
-                                    "delete from target where device=:device and service=:service"
-                                            + " LIMIT 1")
-                            .addParameter("device", device)
-                            .addParameter("service", service)
-                            .executeUpdate()
-                            .getResult()
-                    == 1;
-        }
+        return write(() -> {
+            try (final var connection = database.open()) {
+                return connection
+                                .createQuery(
+                                        "delete from target where device=:device and"
+                                                + " service=:service")
+                                .addParameter("device", device)
+                                .addParameter("service", service)
+                                .executeUpdate()
+                                .getResult()
+                        == 1;
+            }
+        });
     }
 }

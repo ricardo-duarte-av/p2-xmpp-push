@@ -46,12 +46,6 @@ cp /path/to/service-account.json config/service-account-file.json   # FCM
 # cp apns_certificate.pem apns_privatekey.pem config/                # APNS
 ```
 
-Set a database password in `.env`:
-
-```sh
-echo "P2_DB_PASSWORD=$(openssl rand -base64 24)" > .env
-```
-
 Edit `config/config.json`:
 
 ```json
@@ -61,9 +55,7 @@ Edit `config/config.json`:
     "jid": "p2.yourserver.tld",
     "sharedSecret": "verysecure",
     "debug": false,
-    "dbUrl": "jdbc:mariadb://db:3306/p2?characterEncoding=utf8",
-    "dbUsername": "p2",
-    "dbPassword": "<same value as P2_DB_PASSWORD in .env>",
+    "dbUrl": "jdbc:sqlite:/var/lib/p2/p2.db",
     "fcm": {
         "serviceAccountFile": "/etc/p2/service-account-file.json"
     }
@@ -76,7 +68,7 @@ Edit `config/config.json`:
 | `jid` | The component's domain. It must match the XMPP server's configuration. |
 | `sharedSecret` | The component password set on the XMPP server. |
 | `debug` | Logs all XMPP traffic to stdout. |
-| `dbUrl`, `dbUsername`, `dbPassword` | The bundled MariaDB service is reachable as `db`. Tables are created on first start. |
+| `dbUrl` | Optional; defaults to `jdbc:sqlite:/var/lib/p2/p2.db`. The compose file keeps that directory in the `p2-data` volume. See [Database](#database). |
 | `fcm.serviceAccountFile` | Path inside the container to the FCM service account JSON. Optional: `fcm.collapse` (default `true`). |
 | `apns` | Optional. Takes `certificate`, `privateKey`, `bundleId` and `sandbox`. Remove the block if you don't use APNS. |
 
@@ -124,6 +116,21 @@ To apply configuration changes, run `docker compose restart p2`.
 
 Your client app must be built with your own push credentials and with `p2.yourserver.tld` as its app server. For Conversations, see [docs/install.md](docs/install.md#building-conversations).
 
+### Database
+
+p2 stores one row per registered device: the hashed account/device ID, the push token, the node ID and the secret. By default it keeps them in an SQLite file at `/var/lib/p2/p2.db`, which the compose file puts in the `p2-data` volume. The table is created on first start, so there is nothing to set up.
+
+To back it up while p2 is running, use SQLite's online backup:
+
+```sh
+docker run --rm -v p2-xmpp-push_p2-data:/data:ro -v "$PWD":/backup alpine \
+  sh -c 'apk add -q sqlite && sqlite3 /data/p2.db ".backup /backup/p2-backup.db"'
+```
+
+The volume name is prefixed with the compose project name, which is the directory name by default. Run `docker volume ls` to check it.
+
+MariaDB is still supported (version 10.1.4 or later). Set `dbUrl` to, for example, `jdbc:mariadb://db:3306/p2?characterEncoding=utf8`, and add `dbUsername` and `dbPassword`.
+
 ### Configuration via environment variables
 
 If no `-c` argument is given, p2 reads its configuration from environment variables instead. To use them, override the entrypoint on the `p2` service, which drops the default `-c` argument, and add an `environment:` section:
@@ -134,7 +141,7 @@ If no `-c` argument is given, p2 reads its configuration from environment variab
 
 Required variables:
 
-`P2_DATABASE_URL`, `P2_DATABASE_USERNAME`, `P2_DATABASE_PASSWORD`, `P2_JABBER_ID`, `P2_HOSTNAME`, `P2_PORT`, `P2_SHARED_SECRET`, plus optional `P2_SERVICE_ACCOUNT_FILE` and `P2_FCM_COLLAPSE` (FCM), or `P2_APNS_CERTIFICATE`, `P2_APNS_PRIVATE_KEY`, `P2_APNS_BUNDLE_ID` and `P2_APNS_SANDBOX` (APNS). If you set any variable of a push service, you must set all of that service's variables.
+`P2_JABBER_ID`, `P2_HOSTNAME`, `P2_PORT` and `P2_SHARED_SECRET`. Optional: `P2_DATABASE_URL` (defaults to SQLite as above), `P2_DATABASE_USERNAME` and `P2_DATABASE_PASSWORD` (for MariaDB), and `P2_SERVICE_ACCOUNT_FILE` and `P2_FCM_COLLAPSE` (FCM), or `P2_APNS_CERTIFICATE`, `P2_APNS_PRIVATE_KEY`, `P2_APNS_BUNDLE_ID` and `P2_APNS_SANDBOX` (APNS). If you set any variable of a push service, you must set all of that service's variables.
 
 ## Building the image yourself
 

@@ -10,11 +10,16 @@ import org.immutables.value.Value;
 @Value.Immutable
 public interface Configuration {
 
-    String dbUrl();
+    String DEFAULT_DB_URL = "jdbc:sqlite:/var/lib/p2/p2.db";
 
-    String dbUsername();
+    @Value.Default
+    default String dbUrl() {
+        return DEFAULT_DB_URL;
+    }
 
-    String dbPassword();
+    Optional<String> dbUsername();
+
+    Optional<String> dbPassword();
 
     @Value.Default
     default boolean debug() {

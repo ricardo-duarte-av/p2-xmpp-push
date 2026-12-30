@@ -5,6 +5,7 @@ import eu.siacs.p2.apns.ImmutableApnsConfiguration;
 import eu.siacs.p2.fcm.ImmutableFcmConfiguration;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.Optional;
 
 public class EnvironmentConfiguration {
 
@@ -32,13 +33,13 @@ public class EnvironmentConfiguration {
     public static Configuration create() {
         final var builder =
                 ImmutableConfiguration.builder()
-                        .dbUrl(readEnvironmentOrThrow(P2_DATABASE_URL))
-                        .dbUsername(readEnvironmentOrThrow(P2_DATABASE_USERNAME))
-                        .dbPassword(readEnvironmentOrThrow(P2_DATABASE_PASSWORD))
+                        .dbUsername(readEnvironment(P2_DATABASE_USERNAME))
+                        .dbPassword(readEnvironment(P2_DATABASE_PASSWORD))
                         .jid((readEnvironmentOrThrow(P2_JABBER_ID)))
                         .host(readEnvironmentOrThrow(P2_HOSTNAME))
                         .port(readIntEnvironmentOrThrow(P2_PORT))
                         .sharedSecret(readEnvironmentOrThrow(P2_SHARED_SECRET));
+        readEnvironment(P2_DATABASE_URL).ifPresent(builder::dbUrl);
         if (anySet(P2_FCM_SERVICE_ACCOUNT_FILE, P2_FCM_COLLAPSE)) {
             builder.fcmConfiguration(
                     ImmutableFcmConfiguration.builder()
@@ -57,6 +58,10 @@ public class EnvironmentConfiguration {
         }
 
         return builder.build();
+    }
+
+    private static Optional<String> readEnvironment(final String name) {
+        return Optional.ofNullable(Strings.emptyToNull(System.getenv(name)));
     }
 
     private static String readEnvironmentOrThrow(final String name) {
